@@ -222,6 +222,22 @@ def auth_new() -> None:
 
         sk = SigningKey(keydata.encode(), encoder=Base64Encoder)
         pubkey = base64.b64encode(sk.verify_key.encode()).decode()
+    elif algo == 'openssh':
+        keypath = pathlib.Path(os.path.expanduser(os.path.expandvars(keydata)))
+        if keypath.suffix != '.pub':
+            pubpath = keypath.with_name(f'{keypath.name}.pub')
+            if pubpath.exists():
+                keypath = pubpath
+        try:
+            parts = keypath.read_text().split()
+            if len(parts) < 2 or not parts[0].startswith(('ssh-', 'ecdsa-', 'sk-')):
+                raise ValueError('not a valid OpenSSH public key')
+            pubkey = f'{parts[0]} {parts[1]}'
+        except (OSError, ValueError) as ex:
+            logger.critical(
+                'CRITICAL: unable to read OpenSSH public key %s: %s', keypath, ex
+            )
+            sys.exit(1)
     else:
         logger.critical(
             'CRITICAL: algorithm %s not currently supported for web endpoint submission',

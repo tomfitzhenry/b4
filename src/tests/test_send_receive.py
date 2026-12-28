@@ -13,6 +13,7 @@ import importlib.util
 import logging
 import pathlib
 import re
+import shutil
 import smtplib
 import sqlite3
 import subprocess
@@ -265,6 +266,44 @@ def test_auth_lifecycle(endpoint: Endpoint, tmp_path: pathlib.Path) -> None:
     # auth_id is never reused, because it shows up in published headers
     endpoint.auth_new(key)
     assert endpoint.rows()[0][0] > 1
+
+
+def test_auth_lifecycle_openssh(endpoint: Endpoint, tmp_path: pathlib.Path) -> None:
+    if not shutil.which('ssh-keygen'):
+        pytest.skip('ssh-keygen not available')
+
+    keyfile = tmp_path / 'id_ed25519'
+    subprocess.run(
+        ['ssh-keygen', '-t', 'ed25519', '-N', '', '-f', str(keyfile), '-q'],
+        check=True,
+    )
+    parts = keyfile.with_name('id_ed25519.pub').read_text().split()
+    pubkey = f'{parts[0]} {parts[1]}'
+
+    res = endpoint.post(
+        action='auth-new', identity=IDENTITY, selector='ssh', pubkey=pubkey
+    )
+    assert res['result'] == 'success', res
+    challenge = endpoint.last_challenge()
+
+    patatt.KEYCACHE.pop(IDENTITY, None)
+    msg = email.message.EmailMessage()
+    msg.add_header('From', IDENTITY)
+    msg.add_header('Subject', 'b4-send-verify')
+    msg.add_header('Message-ID', b4.make_msgid())
+    msg.set_payload(f'verify:{challenge}\n', charset='utf-8')
+    signed = patatt.rfc2822_sign(
+        msg.as_bytes(policy=b4.emlpolicy),
+        config={
+            'identity': IDENTITY,
+            'selector': 'ssh',
+            'signingkey': f'openssh:{keyfile}',
+        },
+    ).decode()
+
+    res = endpoint.post(action='auth-verify', msg=signed)
+    assert res['result'] == 'success', res
+    assert endpoint.rows() == [(1, pubkey, None, 1)]
 
 
 def test_auth_new_replaces_pending_challenge(
